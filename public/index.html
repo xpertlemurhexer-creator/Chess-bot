@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kibitz — chess bots that think out loud</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♞</text></svg>" />
+  <link rel="stylesheet" href="css/chessground.base.css" />
+  <link rel="stylesheet" href="css/chessground.brown.css" />
+  <link rel="stylesheet" href="css/chessground.cburnett.css" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo">♞</span> Kibitz <small>chess bots that think out loud</small></div>
+    <nav>
+      <button class="nav-btn" data-open="newGameModal">New game</button>
+      <button class="nav-btn" data-open="botsModal">Bots</button>
+      <button class="nav-btn" data-open="profileModal">My rating</button>
+      <button class="nav-btn ai-btn" data-open="aiModal"><span id="aiDot" class="dot off"></span> AI coach</button>
+    </nav>
+  </header>
+
+  <main class="layout">
+    <section class="board-col">
+      <div class="player-card" id="botCard">
+        <div class="avatar" id="botAvatar">🤖</div>
+        <div class="pinfo">
+          <div class="pname"><span id="botName">Bot</span> <span class="rating" id="botRating"></span></div>
+          <div class="pmeta"><span id="botStyle" class="chip"></span> <span id="botAdapt" class="chip adapt hidden">adapting</span></div>
+        </div>
+        <div class="status" id="botStatus"></div>
+        <div class="captured" id="capTop"></div>
+      </div>
+
+      <div class="board-wrap">
+        <div class="evalbar hidden" id="evalBar"><div class="evalfill" id="evalFill"></div><span id="evalText">0.0</span></div>
+        <div class="board-holder"><div id="board" class="cg-board-el"></div>
+          <div id="promo" class="promo hidden"></div>
+        </div>
+      </div>
+
+      <div class="player-card" id="meCard">
+        <div class="avatar">🙂</div>
+        <div class="pinfo">
+          <div class="pname">You <span class="rating" id="meRating"></span></div>
+          <div class="pmeta"><span class="chip" id="meAcc">accuracy —</span></div>
+        </div>
+        <div class="captured" id="capBottom"></div>
+      </div>
+
+      <div class="controls">
+        <button id="btnHint" title="Ask the coach for a hint">💡 Hint</button>
+        <button id="btnUndo" title="Take back your last move">↶ Takeback</button>
+        <button id="btnFlip" title="Flip board">⇅ Flip</button>
+        <button id="btnDraw">½ Offer draw</button>
+        <button id="btnResign" class="danger">🏳 Resign</button>
+      </div>
+    </section>
+
+    <section class="side-col">
+      <div class="tabs">
+        <button class="tab active" data-tab="chatTab">💬 Conversation</button>
+        <button class="tab" data-tab="movesTab">📜 Moves</button>
+        <button class="tab" data-tab="explainTab">🔍 Explain</button>
+      </div>
+
+      <div class="tab-body active" id="chatTab">
+        <div class="dialogue-toggle">
+          <label><input type="checkbox" id="chkDialogue" checked /> Show the bot's inner dialogue (engine ⇄ strategist)</label>
+        </div>
+        <div class="chat" id="chat"></div>
+        <form class="chat-input" id="chatForm">
+          <input id="chatText" placeholder="Talk to your opponent or ask the coach…" autocomplete="off" />
+          <button>Send</button>
+        </form>
+      </div>
+
+      <div class="tab-body" id="movesTab">
+        <div class="moves" id="moves"></div>
+        <div class="moves-foot">
+          <button id="btnCopyPgn">Copy PGN</button>
+          <button id="btnDownloadPgn">Download PGN</button>
+        </div>
+      </div>
+
+      <div class="tab-body" id="explainTab">
+        <div id="explain" class="explain">
+          <p class="muted">Click any move in the <b>Moves</b> tab (or press ← →) to get an in-depth explanation: what it does, what it threatens, what was better, and — for the bot's moves — the plan it was following.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- New game -->
+  <dialog id="newGameModal" class="modal">
+    <h2>New game</h2>
+    <div class="bot-grid" id="ngBots"></div>
+    <div class="row">
+      <label>You play
+        <select id="ngColor"><option value="w">White</option><option value="b">Black</option><option value="r" selected>Random</option></select>
+      </label>
+      <label>Bot strength
+        <select id="ngStrength"><option value="bot">Bot's own rating</option><option value="adapt">Match my rating (adaptive)</option><option value="custom">Custom…</option></select>
+      </label>
+      <label id="ngCustomWrap" class="hidden">Rating <input type="number" id="ngCustom" min="250" max="2900" step="50" value="1200" /></label>
+    </div>
+    <div class="row">
+      <label>Bot style override
+        <select id="ngStyle"><option value="">Bot's own style</option></select>
+      </label>
+      <label>Thinking speed
+        <select id="ngSpeed"><option value="natural">Natural (human-like)</option><option value="fast">Fast</option><option value="slow">Slow & deliberate</option><option value="instant">Instant</option></select>
+      </label>
+    </div>
+    <div class="modal-actions">
+      <button class="ghost" data-close>Cancel</button>
+      <button class="primary" id="ngStart">Play ▶</button>
+    </div>
+  </dialog>
+
+  <!-- Bots gallery + creator -->
+  <dialog id="botsModal" class="modal wide">
+    <h2>Bots</h2>
+    <p class="muted">Pick a ready-made opponent, build your own, or download/upload a bot file (<code>.kbot.json</code>) to share it.</p>
+    <div class="bot-grid" id="gallery"></div>
+    <div class="modal-actions">
+      <label class="filebtn">⬆ Upload bot file<input type="file" id="botUpload" accept=".json,application/json" hidden /></label>
+      <button class="primary" id="btnCreateBot">＋ Create your own bot</button>
+      <button class="ghost" data-close>Close</button>
+    </div>
+  </dialog>
+
+  <dialog id="creatorModal" class="modal wide">
+    <h2 id="creatorTitle">Create a bot</h2>
+    <div class="creator">
+      <div class="col">
+        <label>Name <input id="cbName" maxlength="24" value="My Bot" /></label>
+        <label>Avatar (emoji) <input id="cbAvatar" maxlength="4" value="🦊" /></label>
+        <label>Bio <input id="cbBio" maxlength="120" placeholder="One line about your bot" /></label>
+        <label>Rating: <b id="cbRatingVal">1200</b>
+          <input type="range" id="cbRating" min="250" max="2900" step="25" value="1200" /></label>
+        <label><input type="checkbox" id="cbAdaptive" /> Adaptive — ignore the rating and match the player</label>
+        <label>Personality
+          <select id="cbPersonality">
+            <option value="friendly">Friendly</option><option value="cocky">Cocky trash-talker</option><option value="professor">Professor</option><option value="stoic">Stoic</option><option value="playful">Playful trickster</option>
+          </select></label>
+        <label>Chattiness: <b id="cbChatVal">50</b><input type="range" id="cbChat" min="0" max="100" value="50" /></label>
+        <label>Opening repertoire
+          <select id="cbOpenings"><option value="balanced">Mixed</option><option value="aggressive">Sharp (Italian, Sicilian, King's Indian)</option><option value="positional">Classical (QGD, Ruy Lopez, English)</option><option value="defensive">Solid (London, Caro-Kann, Slav)</option><option value="tactical">Tricky (Scotch, Scandinavian, Benko)</option><option value="romantic">Gambits (King's, Evans, Danish)</option><option value="none">No book — think from move 1</option></select></label>
+      </div>
+      <div class="col">
+        <div class="preset-row">Start from: <span id="cbPresets"></span></div>
+        <label>Aggression <b id="v_aggression"></b><input type="range" data-slider="aggression" min="0" max="100" /></label>
+        <label>Positional understanding <b id="v_positional"></b><input type="range" data-slider="positional" min="0" max="100" /></label>
+        <label>Solidity / king safety <b id="v_solidity"></b><input type="range" data-slider="solidity" min="0" max="100" /></label>
+        <label>Love of tactics & tricks <b id="v_tactics"></b><input type="range" data-slider="tactics" min="0" max="100" /></label>
+        <label>Trades (avoid ← → seek) <b id="v_trades"></b><input type="range" data-slider="trades" min="-100" max="100" /></label>
+        <p class="muted small">Styles never make the bot play outright blunders: they decide which of the engine's sound moves it prefers. Lower ratings allow more freedom (and more mistakes).</p>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="ghost" data-close>Cancel</button>
+      <button id="cbDownload">⬇ Download</button>
+      <button class="primary" id="cbSave">Save bot</button>
+    </div>
+  </dialog>
+
+  <!-- AI settings -->
+  <dialog id="aiModal" class="modal wide">
+    <h2>AI coach (runs on your computer)</h2>
+    <p class="muted">The coach is a small language model that runs <b>entirely in your browser</b> using your graphics card (WebGPU). No account, no API key, nothing sent to a server. The first load downloads the model once; after that it is cached.</p>
+    <p class="muted small">What it does: it talks with the chess engine every move, keeps a long-term plan, picks among the engine's sound moves like a human would, chats with you in character, and writes in-depth explanations. Stockfish still checks every move, so the language model can't make illegal or crazy moves. Without the model, a built-in rule-based coach does the same job with simpler sentences.</p>
+    <label>Model <select id="aiModel"></select></label>
+    <div class="ai-status"><div class="progress"><div id="aiProg"></div></div><div id="aiText" class="small muted">Not loaded</div></div>
+    <div class="row">
+      <button class="primary" id="aiLoad">Load model</button>
+      <button class="ghost" id="aiUnload">Unload</button>
+      <label><input type="checkbox" id="aiAuto" /> Load automatically on startup</label>
+    </div>
+    <h3>Use the AI for</h3>
+    <div class="row checks">
+      <label><input type="checkbox" id="aiStrat" /> Bot strategy (engine ⇄ strategist dialogue)</label>
+      <label><input type="checkbox" id="aiExplain" /> Move explanations</label>
+      <label><input type="checkbox" id="aiChat" /> Chatting with the bot</label>
+    </div>
+    <h3>Feel</h3>
+    <div class="row">
+      <label>Inner dialogue <select id="setDialogue"><option value="after">Reveal after each bot move</option><option value="live">Live (spoilers!)</option><option value="never">Hidden</option></select></label>
+      <label><input type="checkbox" id="setEval" /> Show evaluation bar</label>
+      <label><input type="checkbox" id="setAdapt" /> Adaptive bots adjust during the game</label>
+      <label><input type="checkbox" id="setSound" /> Sounds</label>
+    </div>
+    <div class="modal-actions"><button class="primary" data-close>Done</button></div>
+  </dialog>
+
+  <!-- Profile -->
+  <dialog id="profileModal" class="modal wide">
+    <h2>My rating</h2>
+    <div id="profileBody"></div>
+    <div class="modal-actions">
+      <button class="ghost" id="profReset">Reset rating</button>
+      <button class="primary" data-close>Close</button>
+    </div>
+  </dialog>
+
+  <!-- First visit -->
+  <dialog id="welcomeModal" class="modal">
+    <h2>Welcome to Kibitz ♞</h2>
+    <p>Your opponents are chess bots with a <b>strategist</b> mind: the engine suggests moves, the strategist picks one that fits its plan and personality — and they talk about it.</p>
+    <p>How strong are you, roughly?</p>
+    <div class="level-pick" id="levelPick">
+      <button data-r="400">Just learned the rules</button>
+      <button data-r="800">Casual player</button>
+      <button data-r="1200">Club beginner</button>
+      <button data-r="1600">Club player</button>
+      <button data-r="2000">Strong (2000+)</button>
+    </div>
+    <p class="muted small">Don't worry about being exact — your rating adapts after every game based on results and move accuracy.</p>
+  </dialog>
+
+  <!-- Game over -->
+  <dialog id="overModal" class="modal">
+    <h2 id="overTitle">Game over</h2>
+    <div id="overBody"></div>
+    <div class="modal-actions">
+      <button class="ghost" id="overReview">Review moves</button>
+      <button class="primary" id="overRematch">Rematch</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast hidden"></div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
