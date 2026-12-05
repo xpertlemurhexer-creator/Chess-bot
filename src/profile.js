@@ -33,6 +33,9 @@ export function recordGame(p, { score, botRating, accuracy, moves, botName }) {
     const w = n < 5 ? 0.35 : 0.2;
     next = (1 - w) * next + w * perf;
   }
+  // Never gain rating for a loss or lose rating for a win
+  if (score === 0) next = Math.min(next, r);
+  if (score === 1) next = Math.max(next, r + 1);
   next = Math.round(Math.max(100, Math.min(3000, next)));
   p.games.unshift({ date: Date.now(), score, botRating: Math.round(botRating), accuracy, moves, botName, before: r, after: next, perf });
   p.games = p.games.slice(0, 200);

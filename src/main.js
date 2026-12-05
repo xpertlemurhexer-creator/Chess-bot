@@ -3,7 +3,9 @@ import { Chessground } from '@lichess-org/chessground';
 import { Engine } from './engine.js';
 import { BotBrain, thinkTime } from './strategist.js';
 import { moveFeatures, uciToMove, winPct, moveAccuracy, fmtEval, material, other, pvToSan, formatLine, COLOR_NAME } from './chessutil.js';
-import { classify, buildFacts, templateExplanation, chatLine, CLASSES } from './commentary.js';
+import { buildFacts, templateExplanation, chatLine } from './commentary.js';
+import { CLASSES, CLASS_ORDER, classify, explainMove, templateNarrative, sideReport, accuracyOf, levelFor, LEVELS, gradeColor, wpNumbers } from './review.js';
+import { gamePhase } from './chessutil.js';
 import { PRESET_BOTS, STYLE_PRESETS, PERSONALITIES, PLANS, resolveStyle } from './styles.js';
 import { ratingFromAccuracy } from './strength.js';
 import { loadProfile, saveProfile, recordGame, setStartingRating, loadBots, saveBots, loadSettings, saveSettings } from './profile.js';
@@ -152,31 +154,32 @@ function terminalCp(fenAfter, mover) {
 }
 
 async function completeRecord(rec) {
+  if (rec.done) return rec;
   const gid = S.gid;
   const [before, after] = await Promise.all([refAnalyze(rec.fenBefore), refAnalyze(rec.fenAfter)]);
-  if (gid !== S.gid) return rec;
+  if (gid !== S.gid || rec.done) return rec;
+  const idx = S.records.indexOf(rec);
+  const prev = idx > 0 ? S.records[idx - 1] : null;
+  const pos = new Chess(rec.fenBefore);
   rec.before = { lines: before };
   rec.after = { lines: after };
   rec.terminalCp = terminalCp(rec.fenAfter, rec.mover);
-  rec.cls = classify(rec);
+  rec.phase = rec.book ? 'opening' : gamePhase(pos);
+  rec.cls = classify(rec, { legal: pos.moves().length, prevTo: prev ? prev.uci.slice(2, 4) : null });
   if (before?.length) {
     const bestCp = before[0].cp;
     const afterCp = after?.length ? -after[0].cp : rec.terminalCp ?? bestCp;
     rec.accuracy = moveAccuracy(winPct(bestCp), winPct(afterCp));
     rec.evalAfterMover = afterCp;
   }
+  rec.done = true;
   renderMoves();
   updateAccuracyChip();
   return rec;
 }
 
 function playerAccuracy() {
-  const mine = S.records.filter((r) => r.mover === S.me && r.accuracy != null && !r.book);
-  if (!mine.length) return null;
-  // harmonic-ish blend like popular sites: mean of accuracies, pulled toward the worst moves
-  const mean = mine.reduce((a, r) => a + r.accuracy, 0) / mine.length;
-  const harm = mine.length / mine.reduce((a, r) => a + 1 / Math.max(5, r.accuracy), 0);
-  return (mean + harm) / 2;
+  return accuracyOf(S.records.filter((r) => r.mover === S.me));
 }
 
 function updateAccuracyChip() {
@@ -388,26 +391,45 @@ async function endGame(result, reason, how) {
   }
   renderMeRating();
   showGameOver(result, reason, score, acc, change);
+  if ($('reviewTab').classList.contains('active')) renderReview();
 }
 
 function showGameOver(result, reason, score, acc, change) {
   $('overTitle').textContent = score === 1 ? '🏆 You won!' : score === 0 ? 'You lost' : '½ Draw';
-  const counts = {};
-  for (const r of S.records.filter((r) => r.mover === S.me)) if (r.cls) counts[r.cls] = (counts[r.cls] || 0) + 1;
-  const key = S.records.filter((r) => r.mover === S.me && (r.cls === 'blunder' || r.cls === 'mistake')).slice(0, 3);
+  const rep = sideReport(S.records, S.me, change?.before ?? profile.rating ?? 800);
+  const lvlBefore = levelFor(change?.before), lvl = levelFor(change?.after ?? profile.rating);
+  const levelUp = change && lvl.index > lvlBefore.index, levelDown = change && lvl.index < lvlBefore.index;
   const body = $('overBody');
   const parts = [
     h('p', {}, reason + '.'),
-    h('div', { class: 'stats' },
-      h('div', { class: 'stat' }, h('b', {}, acc == null ? '—' : acc.toFixed(1) + '%'), 'your accuracy'),
-      change ? h('div', { class: 'stat' }, h('b', {}, `${change.after}`), `rating (${change.after >= change.before ? '+' : ''}${change.after - change.before})`) : null,
-      change?.perf ? h('div', { class: 'stat' }, h('b', {}, `~${change.perf}`), 'played like') : null,
-    ),
-    h('p', { class: 'small' }, Object.entries(counts).map(([k, v]) => `${CLASSES[k]?.label}: ${v}`).join(' · ')),
-    key.length ? h('p', { class: 'small muted' }, 'Moments to review: ', ...key.map((r) => h('a', { href: '#', onclick: (e) => { e.preventDefault(); $('overModal').close(); selectMove(S.records.indexOf(r)); } }, `${r.san} `))) : null,
+    h('div', { class: 'over-grid' },
+      h('div', { class: 'grade-big', style: `color:${gradeColor(rep.grade)}` }, rep.grade || '—', h('small', {}, 'game grade')),
+      h('div', { class: 'stats' },
+        h('div', { class: 'stat' }, h('b', {}, acc == null ? '—' : acc.toFixed(1) + '%'), 'accuracy'),
+        rep.gameRating ? h('div', { class: 'stat' }, h('b', {}, `~${rep.gameRating}`), 'played like') : null,
+        change ? h('div', { class: 'stat' }, h('b', {}, `${change.after}`), `rating (${change.after >= change.before ? '+' : ''}${change.after - change.before})`) : null)),
+    levelCard(lvl, levelUp ? `Level up! You reached ${lvl.name} ${lvl.icon}` : levelDown ? `Dropped to ${lvl.name} — you'll be back.` : null),
+    classRow(rep.counts),
+    rep.keyMoments.length ? h('p', { class: 'small muted' }, 'Key moments: ', ...rep.keyMoments.map((r) => h('a', { href: '#', class: 'km', onclick: (e) => { e.preventDefault(); $('overModal').close(); selectMove(S.records.indexOf(r)); } }, badge(r.cls), ` ${r.san}`))) : null,
   ];
   body.replaceChildren(...parts.filter(Boolean));
+  if (levelUp) sound.end();
   $('overModal').showModal();
+}
+
+function badge(cls) {
+  const c = CLASSES[cls];
+  return c ? h('span', { class: 'badge', style: `background:${c.color}`, title: `${c.label}: ${c.desc}` }, c.icon) : h('span', { class: 'muted small' }, '·');
+}
+function classRow(counts) {
+  return h('div', { class: 'class-row' }, ...CLASS_ORDER.filter((k) => counts[k]).map((k) => h('span', { class: 'cr-item', title: CLASSES[k].desc }, badge(k), ` ${counts[k]} ${CLASSES[k].label}`)));
+}
+function levelCard(lvl, note) {
+  return h('div', { class: 'level-card' },
+    h('div', { class: 'lvl-head' }, h('span', { class: 'lvl-icon' }, lvl.icon), h('div', {}, h('b', {}, `Level ${lvl.index}: ${lvl.name}`),
+      h('div', { class: 'small muted' }, lvl.next ? `${lvl.toNext} rating points to ${lvl.next.name} ${lvl.next.icon}` : 'Top level reached!'))),
+    h('div', { class: 'progress' }, h('div', { style: `width:${Math.round(lvl.progress * 100)}%` })),
+    note ? h('div', { class: 'lvl-note' }, note) : null);
 }
 
 // ---------- chat ----------
@@ -501,76 +523,168 @@ function renderMoves() {
   S.records.forEach((r, i) => {
     if (r.mover === 'w') items.push(h('div', { class: 'num' }, `${num}.`));
     const c = r.cls ? CLASSES[r.cls] : null;
-    items.push(h('div', { class: 'mv' + (S.selected === i ? ' sel' : ''), title: c ? c.label : 'analysing…', onclick: () => selectMove(i) },
-      h('span', {}, r.san), c ? h('span', { class: 'badge', style: `background:${c.color}` }, c.icon) : h('span', { class: 'muted small' }, '·')));
+    items.push(h('div', { class: 'mv' + (S.selected === i ? ' sel' : ''), title: c ? `${c.label}: ${c.desc}` : 'analysing…', onclick: () => selectMove(i) },
+      h('span', {}, r.san), badge(r.cls)));
     if (r.mover === 'b') num++;
   });
   box.append(...items);
   box.scrollTop = box.scrollHeight;
 }
 
+let lineToken = 0;
 async function selectMove(i) {
   if (i < 0 || i >= S.records.length) return;
   S.selected = i;
+  lineToken++;
   renderMoves();
   switchTab('explainTab');
   const rec = S.records[i];
-  // show that position on the board
-  ground.set({ fen: rec.fenAfter, lastMove: [rec.uci.slice(0, 2), rec.uci.slice(2, 4)], viewOnly: i !== S.records.length - 1, check: new Chess(rec.fenAfter).inCheck() });
+  showRecPosition(rec, i);
   const box = $('explain');
   const head = h('div', {});
-  const prose = h('div', { class: 'prose cursor' }, 'Analysing…');
+  const body = h('div', { class: 'ex-body' }, h('p', { class: 'muted cursor' }, 'Analysing…'));
   const nav = h('div', { class: 'nav' },
     h('button', { onclick: () => selectMove(i - 1), disabled: i === 0 }, '← Prev'),
     h('button', { onclick: () => selectMove(i + 1), disabled: i === S.records.length - 1 }, 'Next →'),
-    h('button', { onclick: backToLive }, '⟲ Back to live game'));
-  box.replaceChildren(nav, head, prose);
+    h('button', { onclick: backToLive }, '⟲ Live game'));
+  box.replaceChildren(nav, head, body);
   await completeRecord(rec);
   if (S.selected !== i) return;
-  const facts = buildFacts(rec);
   const c = CLASSES[rec.cls] || {};
   const who = rec.mover === S.me ? 'You' : S.bot.name;
-  head.replaceChildren(
-    h('h3', {}, h('span', { class: 'badge', style: `background:${c.color || '#888'}` }, c.icon || ''), `${who}: ${rec.mover === 'w' ? `${Math.ceil((i + 1) / 2)}.` : `${Math.ceil(i / 2)}...`}${rec.san}`, h('span', { class: 'muted small' }, c.label || '')),
-    factsTable(facts, rec),
-  );
-  // arrows: best move (green) and expected reply (red)
+  const moveLabel = `${rec.mover === 'w' ? `${Math.ceil((i + 1) / 2)}.` : `${Math.ceil(i / 2)}...`}${rec.san}`;
+  head.replaceChildren(h('h3', {}, badge(rec.cls), `${who}: ${moveLabel}`, h('span', { class: 'cls-chip', style: `border-color:${c.color || '#888'};color:${c.color || '#888'}` }, c.label || '')));
+  if (!rec.ex) rec.ex = await explainMove(rec, engine, who);
+  if (S.selected !== i) return;
+  const ex = rec.ex;
+
+  // arrows: green = best move, red = opponent's best reply
   const shapes = [];
-  const b = rec.before?.lines?.[0];
-  if (b && b.uci !== rec.uci) shapes.push({ orig: b.uci.slice(0, 2), dest: b.uci.slice(2, 4), brush: 'green' });
-  const a = rec.after?.lines?.[0];
-  if (a) shapes.push({ orig: a.uci.slice(0, 2), dest: a.uci.slice(2, 4), brush: 'red' });
+  if (ex.lines.best) shapes.push({ orig: ex.lines.best.pv[0].slice(0, 2), dest: ex.lines.best.pv[0].slice(2, 4), brush: 'green' });
+  if (ex.lines.reply && !['best', 'excellent', 'good', 'book', 'forced', 'brilliant', 'great'].includes(rec.cls)) shapes.push({ orig: ex.lines.reply.pv[0].slice(0, 2), dest: ex.lines.reply.pv[0].slice(2, 4), brush: 'red' });
   ground.setAutoShapes(shapes);
 
-  if (rec.explanation) { prose.textContent = rec.explanation; prose.classList.remove('cursor'); return; }
+  const coach = h('div', { class: 'coach hidden' }, h('b', {}, '🎓 Coach'), h('p', {}));
+  const btns = h('div', { class: 'ex-btns' },
+    ex.lines.best ? h('button', { onclick: () => playLine(ex.lines.best, rec, i) }, '▶ Play the better line') : null,
+    ex.lines.reply ? h('button', { onclick: () => playLine(ex.lines.reply, rec, i) }, '▶ Play what happens next') : null);
+  body.replaceChildren(
+    h('p', { class: 'verdict' }, ex.verdict),
+    winBar(ex.n, rec.mover),
+    coach,
+    ...ex.sections.map((sec) => h('div', { class: 'ex-sec' }, h('h4', {}, sec.title), h('p', {}, sec.text))),
+    h('div', { class: 'lesson' }, h('b', {}, '💡 Lesson: '), ex.lesson),
+    btns,
+    h('p', { class: 'small muted' }, `Move accuracy: ${rec.accuracy != null ? rec.accuracy.toFixed(0) + '%' : '—'} · ${c.desc || ''}`));
+
   if (llm.ready && settings.useLLMExplain) {
+    coach.classList.remove('hidden');
+    const p = coach.lastChild;
+    if (rec.narr) { p.textContent = rec.narr; return; }
+    p.classList.add('cursor'); p.textContent = 'Thinking…';
     try {
-      const text = await llm.complete('explain', explainPrompt(facts, rec), { maxTokens: 320, temperature: 0.5, onToken: (t) => { if (S.selected === i) prose.textContent = t; } });
-      rec.explanation = text;
-    } catch { rec.explanation = templateExplanation(facts); }
-  } else rec.explanation = templateExplanation(facts);
-  if (S.selected === i) { prose.textContent = rec.explanation; prose.classList.remove('cursor'); }
+      rec.narr = await llm.complete('explain', explainPrompt(ex, rec), { maxTokens: 380, temperature: 0.5, onToken: (t) => { if (S.selected === i) p.textContent = t; } });
+    } catch { rec.narr = null; }
+    if (S.selected !== i) return;
+    p.classList.remove('cursor');
+    if (rec.narr) p.textContent = rec.narr; else coach.classList.add('hidden');
+  }
 }
 
-function factsTable(f, rec) {
-  const rows = [
-    ['What it does', f.tags.join(', ')],
-    ['Eval before → after', f.evalBefore && f.evalAfter ? `${f.evalBefore} → ${f.evalAfter} (White's view)` : null],
-    ['Better was', f.bestMove ? `${f.bestLine}` : null],
-    ['Expected reply', f.expectedLine],
-    ['Danger', f.punishment || f.risk || null],
-    ['Plan', rec.plan],
-    ['Accuracy', rec.accuracy != null ? rec.accuracy.toFixed(0) + '%' : null],
-  ].filter((r) => r[1]);
-  return h('dl', { class: 'facts' }, rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
+function showRecPosition(rec, i) {
+  ground.set({ fen: rec.fenAfter, lastMove: [rec.uci.slice(0, 2), rec.uci.slice(2, 4)], viewOnly: i !== S.records.length - 1, check: new Chess(rec.fenAfter).inCheck(), movable: { dests: new Map() } });
 }
 
-function explainPrompt(facts, rec) {
-  const sys = 'You are a friendly, expert chess coach explaining one move to a club-level player. Write 4-6 clear sentences in plain English: what the move does, the idea behind it, what it threatens or allows, and what was better if it was not the best. Use ONLY the verified facts provided — do not invent squares, pieces, or variations that are not in the facts. Mention moves in standard notation as given.';
-  const who = rec.mover === S.me ? 'the user (the student)' : `the bot ${S.bot.name}`;
-  const lines = Object.entries(facts).filter(([k]) => k !== 'tags').map(([k, v]) => `- ${k}: ${v}`);
-  lines.push(`- features: ${facts.tags.join(', ')}`);
-  return [{ role: 'system', content: sys }, { role: 'user', content: `The move was played by ${who}.\nVerified facts:\n${lines.join('\n')}\nExplain the move.` }];
+async function playLine(line, rec, i) {
+  const token = ++lineToken;
+  const c = new Chess(line.fen);
+  ground.setAutoShapes([]);
+  ground.set({ fen: line.fen, viewOnly: true, lastMove: undefined });
+  await sleep(500);
+  for (const u of line.pv) {
+    if (token !== lineToken) return;
+    let m; try { m = c.move(uciToMove(u)); } catch { break; }
+    ground.set({ fen: c.fen(), lastMove: [m.from, m.to], check: c.inCheck() });
+    sound.move(m);
+    await sleep(850);
+  }
+  await sleep(1200);
+  if (token !== lineToken || S.selected !== i) return;
+  showRecPosition(rec, i);
+}
+
+function winBar(n, mover) {
+  if (!n) return null;
+  const who = COLOR_NAME[mover];
+  const row = (label, v) => h('div', { class: 'wb-row' }, h('span', { class: 'wb-l' }, label), h('div', { class: 'wb-track' }, h('div', { class: 'wb-fill', style: `width:${v.toFixed(0)}%;background:${mover === 'w' ? '#e9e9e9' : '#555'}` })), h('span', { class: 'wb-v' }, `${v.toFixed(0)}%`));
+  return h('div', { class: 'winbar' }, h('div', { class: 'small muted' }, `${who}'s winning chances`), row('with best move', n.wpBest), row('after this move', n.wpAfter));
+}
+
+function explainPrompt(ex, rec) {
+  const sys = 'You are a warm, expert chess coach talking to a student about ONE move. Write 3-5 sentences of flowing, natural prose (no headings, no bullet points): start with the verdict, explain the concrete reason using the lines provided, and finish with the practical lesson. Use ONLY the verified facts in the JSON — never invent squares, pieces, threats or variations. Quote moves exactly as given.';
+  return [{ role: 'system', content: sys }, { role: 'user', content: `Verified facts (JSON):\n${JSON.stringify(ex.facts)}\n\nExplain this move to the student.` }];
+}
+
+// ---------- review tab ----------
+async function renderReview() {
+  const box = $('review');
+  if (!S.records.length) { box.replaceChildren(h('p', { class: 'muted' }, 'Play a few moves — the review fills in as the game goes.')); return; }
+  const gid = S.gid;
+  const prog = h('p', { class: 'muted' }, 'Analysing moves…');
+  if (!box.firstChild || box.dataset.gid !== String(gid)) box.replaceChildren(prog);
+  box.dataset.gid = gid;
+  let done = 0;
+  await Promise.all(S.records.map((r) => completeRecord(r).then(() => { done++; prog.textContent = `Analysing moves… ${done}/${S.records.length}`; })));
+  if (gid !== S.gid) return;
+  const meR = profile.rating ?? S.baseRating;
+  const me = sideReport(S.records, S.me, meR), bot = sideReport(S.records, S.botColor, S.liveRating);
+  const card = (title, rep) => h('div', { class: 'rv-card' },
+    h('div', { class: 'small muted' }, title),
+    h('div', { class: 'grade-big', style: `color:${gradeColor(rep.grade)}` }, rep.grade || '—'),
+    h('div', {}, h('b', {}, rep.acc == null ? '—' : rep.acc.toFixed(1) + '%'), ' accuracy'),
+    h('div', { class: 'small muted' }, rep.gameRating ? `played like ~${rep.gameRating}` : 'not enough moves yet'));
+  const table = h('table', { class: 'cls-table' },
+    h('tr', {}, h('th', {}, ''), h('th', {}, 'You'), h('th', {}, S.bot.name)),
+    ...CLASS_ORDER.map((k) => h('tr', { class: me.counts[k] || bot.counts[k] ? '' : 'zero', title: CLASSES[k].desc },
+      h('td', {}, badge(k), ' ', CLASSES[k].label), h('td', {}, me.counts[k]), h('td', {}, bot.counts[k]))));
+  const phase = h('table', { class: 'cls-table' },
+    h('tr', {}, h('th', {}, 'Phase'), h('th', {}, 'You'), h('th', {}, S.bot.name)),
+    ...['opening', 'middlegame', 'endgame'].map((ph) => h('tr', {}, h('td', {}, ph[0].toUpperCase() + ph.slice(1)),
+      ...[me, bot].map((rep) => { const x = rep.phases[ph]; return h('td', {}, x ? h('span', { class: 'grade-sm', style: `color:${gradeColor(x.grade)}` }, x.grade || '—') : h('span', { class: 'muted' }, '—')); }))));
+  const moments = me.keyMoments.length ? h('div', { class: 'moments' }, h('h4', {}, 'Your key moments'),
+    ...me.keyMoments.map((r) => h('button', { class: 'moment', onclick: () => selectMove(S.records.indexOf(r)) }, badge(r.cls), ` ${r.san} — ${CLASSES[r.cls].label}`))) : null;
+  const legend = h('details', { class: 'legend' }, h('summary', {}, 'What do the ratings mean?'),
+    ...CLASS_ORDER.map((k) => h('div', { class: 'small' }, badge(k), ` ${CLASSES[k].label} — ${CLASSES[k].desc}`)),
+    h('p', { class: 'small muted' }, `Grades compare your accuracy with what is typical at your rating (${meR}), so an A means you played well above your level.`));
+  const graph = h('div', { class: 'graph' });
+  box.replaceChildren(
+    h('div', { class: 'rv-cards' }, card('You', me), card(`${S.bot.avatar} ${S.bot.name}`, bot)),
+    ...[graph, table, phase, moments, levelCard(levelFor(profile.rating)), legend].filter(Boolean));
+  drawGraph(graph);
+}
+
+function svgEl(tag, attrs) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  return el;
+}
+function drawGraph(box) {
+  const W = Math.max(240, box.clientWidth || 440), H = 110;
+  const pts = [50];
+  for (const r of S.records) { const n = wpNumbers(r); const wp = n ? n.wpAfter : 50; pts.push(r.mover === 'w' ? wp : 100 - wp); }
+  const x = (i) => (i / Math.max(1, pts.length - 1)) * W, y = (v) => H - (v / 100) * H;
+  const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'eval-graph' });
+  svg.append(svgEl('rect', { x: 0, y: 0, width: W, height: H, fill: '#3a3f4b' }));
+  svg.append(svgEl('path', { d: `M0,${H} ` + pts.map((v, i) => `L${x(i)},${y(v)}`).join(' ') + ` L${W},${H} Z`, fill: '#e9e9e9' }));
+  svg.append(svgEl('line', { x1: 0, x2: W, y1: H / 2, y2: H / 2, stroke: '#888', 'stroke-dasharray': '3 3' }));
+  S.records.forEach((r, i) => {
+    if (!['brilliant', 'great', 'miss', 'mistake', 'blunder'].includes(r.cls)) return;
+    const dot = svgEl('circle', { cx: x(i + 1), cy: y(pts[i + 1]), r: 5, fill: CLASSES[r.cls].color, stroke: '#111', 'stroke-width': 1.5, style: 'cursor:pointer' });
+    const t = svgEl('title', {}); t.textContent = `${r.san} — ${CLASSES[r.cls].label}`; dot.append(t);
+    dot.addEventListener('click', () => selectMove(i));
+    svg.append(dot);
+  });
+  box.replaceChildren(svg, h('div', { class: 'small muted' }, 'White’s winning chances over the game — click a dot to jump to that move.'));
 }
 
 function backToLive() {
@@ -646,6 +760,7 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- tabs & modals ----------
 function switchTab(id) {
+  if (id === 'reviewTab') setTimeout(renderReview, 0);
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === id));
   document.querySelectorAll('.tab-body').forEach((b) => b.classList.toggle('active', b.id === id));
 }
@@ -671,7 +786,12 @@ function renderBotCard() {
   $('botAdapt').textContent = S.adaptive ? `adapting to you` : '';
   renderMeRating();
 }
-function renderMeRating() { $('meRating').textContent = profile.rating ? `(${profile.rating})` : ''; }
+function renderMeRating() {
+  $('meRating').textContent = profile.rating ? `(${profile.rating})` : '';
+  const l = levelFor(profile.rating);
+  $('meLevel').textContent = profile.rating ? `${l.icon} ${l.name}` : '';
+  $('meLevel').title = l.next ? `Level ${l.index} — ${l.toNext} points to ${l.next.name}` : `Level ${l.index}`;
+}
 
 // ---------- new game modal ----------
 let ngSelected = null;
@@ -701,7 +821,7 @@ $('ngStart').onclick = () => {
   });
 };
 $('overRematch').onclick = () => { $('overModal').close(); startGame({ ...S.lastOpts, color: S.lastOpts.color === 'r' ? 'r' : S.botColor }); };
-$('overReview').onclick = () => { $('overModal').close(); switchTab('movesTab'); };
+$('overReview').onclick = () => { $('overModal').close(); switchTab('reviewTab'); };
 
 // ---------- gallery & creator ----------
 function botFile(bot) {
@@ -795,18 +915,20 @@ function renderProfile() {
   const avgAcc = accs.length ? accs.reduce((a, x) => a + x.accuracy, 0) / accs.length : null;
   const pts = [...g].reverse().map((x) => x.after);
   if (profile.rating && !pts.length) pts.push(profile.rating);
-  $('profileBody').replaceChildren(
+  $('profileBody').replaceChildren(...[
     h('div', { class: 'stats' },
       h('div', { class: 'stat' }, h('b', {}, profile.rating ?? '—'), 'current rating'),
       h('div', { class: 'stat' }, h('b', {}, `${wins}/${draws}/${g.length - wins - draws}`), 'wins / draws / losses'),
       h('div', { class: 'stat' }, h('b', {}, avgAcc == null ? '—' : avgAcc.toFixed(1) + '%'), 'avg accuracy (last 10)')),
+    profile.rating ? levelCard(levelFor(profile.rating)) : null,
+    h('div', { class: 'ladder' }, ...LEVELS.map((L, i) => h('span', { class: 'rung' + (levelFor(profile.rating).index === i + 1 ? ' on' : ''), title: `${L.min}+` }, `${L.icon} ${L.name}`))),
     sparkline(pts),
     h('p', { class: 'small muted' }, 'Your rating moves like a normal rating (wins vs stronger bots count more) and is nudged toward how accurately you actually played. Adaptive bots (like Mirror) play at this level.'),
     h('label', {}, 'Adaptive challenge: ', h('select', { onchange: (e) => { settings.challenge = +e.target.value; saveSettings(settings); } },
       ...[[-200, 'Relaxed (bot ~200 weaker)'], [0, 'Even match'], [150, 'Push me (bot ~150 stronger)'], [300, 'Hard mode (+300)']].map(([v, t]) => h('option', { value: v, selected: settings.challenge === v }, t)))),
     g.length ? h('table', { class: 'games' }, h('tr', {}, h('th', {}, 'Date'), h('th', {}, 'Opponent'), h('th', {}, 'Result'), h('th', {}, 'Accuracy'), h('th', {}, 'Rating')),
       ...g.slice(0, 15).map((x) => h('tr', {}, h('td', {}, new Date(x.date).toLocaleDateString()), h('td', {}, `${x.botName} (${x.botRating})`), h('td', {}, x.score === 1 ? 'Win' : x.score === 0 ? 'Loss' : 'Draw'), h('td', {}, x.accuracy == null ? '—' : x.accuracy.toFixed(0) + '%'), h('td', {}, `${x.before} → ${x.after}`)))) : h('p', { class: 'muted' }, 'No games yet.'),
-  );
+  ].filter(Boolean));;
 }
 function sparkline(pts) {
   if (pts.length < 2) return h('div');

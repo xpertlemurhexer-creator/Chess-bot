@@ -44,7 +44,7 @@
         <div class="avatar">🙂</div>
         <div class="pinfo">
           <div class="pname">You <span class="rating" id="meRating"></span></div>
-          <div class="pmeta"><span class="chip" id="meAcc">accuracy —</span></div>
+          <div class="pmeta"><span class="chip lvl" id="meLevel"></span> <span class="chip" id="meAcc">accuracy —</span></div>
         </div>
         <div class="captured" id="capBottom"></div>
       </div>
@@ -60,9 +60,10 @@
 
     <section class="side-col">
       <div class="tabs">
-        <button class="tab active" data-tab="chatTab">💬 Conversation</button>
+        <button class="tab active" data-tab="chatTab">💬 Chat</button>
         <button class="tab" data-tab="movesTab">📜 Moves</button>
         <button class="tab" data-tab="explainTab">🔍 Explain</button>
+        <button class="tab" data-tab="reviewTab">📊 Review</button>
       </div>
 
       <div class="tab-body active" id="chatTab">
@@ -82,6 +83,10 @@
           <button id="btnCopyPgn">Copy PGN</button>
           <button id="btnDownloadPgn">Download PGN</button>
         </div>
+      </div>
+
+      <div class="tab-body" id="reviewTab">
+        <div id="review" class="explain"></div>
       </div>
 
       <div class="tab-body" id="explainTab">
@@ -224,7 +229,7 @@
     <h2 id="overTitle">Game over</h2>
     <div id="overBody"></div>
     <div class="modal-actions">
-      <button class="ghost" id="overReview">Review moves</button>
+      <button class="ghost" id="overReview">📊 Full review</button>
       <button class="primary" id="overRematch">Rematch</button>
     </div>
   </dialog>

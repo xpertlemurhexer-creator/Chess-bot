@@ -1,41 +1,8 @@
 // Move classification, fact sheets and the rule-based "voice" used when no LLM is loaded.
 import { NAME, COLOR_NAME, winPct, fmtEval, formatLine, pvToSan, materialSwing, other } from './chessutil.js';
 
-export const CLASSES = {
-  brilliant: { label: 'Brilliant', icon: '!!', color: '#1bada6' },
-  great: { label: 'Only move', icon: '!', color: '#5c8bb0' },
-  best: { label: 'Best', icon: '★', color: '#7fa650' },
-  book: { label: 'Book', icon: '📖', color: '#a88865' },
-  excellent: { label: 'Excellent', icon: '👍', color: '#96bc4b' },
-  good: { label: 'Good', icon: '✓', color: '#8aa06e' },
-  inaccuracy: { label: 'Inaccuracy', icon: '?!', color: '#f0c15c' },
-  mistake: { label: 'Mistake', icon: '?', color: '#e58f2a' },
-  blunder: { label: 'Blunder', icon: '??', color: '#ca3431' },
-};
-
-/**
- * rec: { san, uci, mover, fenBefore, fenAfter, before:{lines}, after:{lines}, features, book }
- * before.lines: engine lines in fenBefore (mover's view); after.lines: lines in fenAfter (opponent's view)
- */
-export function classify(rec) {
-  if (rec.book) return 'book';
-  const b = rec.before?.lines, a = rec.after?.lines;
-  if (!b?.length) return null;
-  const bestCp = b[0].cp;
-  const afterCp = a?.length ? -a[0].cp : rec.terminalCp ?? bestCp;
-  const wpLoss = winPct(bestCp) - winPct(afterCp);
-  const isBest = b[0].uci === rec.uci || wpLoss <= 0.5;
-  const second = b[1] ? winPct(bestCp) - winPct(b[1].cp) : 0;
-  const f = rec.features || {};
-  if (isBest && f.sacrifice >= 250 && winPct(afterCp) > 40) return 'brilliant';
-  if (isBest && second >= 18 && winPct(afterCp) > 25) return 'great';
-  if (isBest) return 'best';
-  if (wpLoss <= 2.5) return 'excellent';
-  if (wpLoss <= 6) return 'good';
-  if (wpLoss <= 11) return 'inaccuracy';
-  if (wpLoss <= 22) return 'mistake';
-  return 'blunder';
-}
+import { CLASSES, classify } from './review.js';
+export { CLASSES, classify };
 
 /** Build a compact, fully verified fact sheet about one move. */
 export function buildFacts(rec) {
@@ -86,7 +53,9 @@ export function templateExplanation(facts) {
   s.push(`${facts.move} (${cls.toLowerCase()}) — ${what.length ? `this move ${listJoin(what)}` : 'a quiet, waiting move'}.`);
   switch (facts.classification) {
     case 'brilliant': s.push('It gives up material on purpose, and the engine confirms the sacrifice works.'); break;
-    case 'great': s.push('This was the only move that kept the position together; everything else was clearly worse.'); break;
+    case 'great': s.push('This was the key move here; the alternatives were clearly worse.'); break;
+    case 'forced': s.push('It was the only legal move.'); break;
+    case 'miss': s.push(`It misses a chance${facts.bestMove ? `: ${facts.bestMove} was much stronger${facts.bestWins ? ` — ${facts.bestWins}` : ''}` : ''}.`); break;
     case 'best': s.push('The engine agrees: this is the top choice here.'); break;
     case 'book': s.push('This is standard opening theory, played by strong players for decades.'); break;
     case 'excellent': case 'good': if (facts.bestMove) s.push(`It's fine, though ${facts.bestMove} was slightly more precise.`); break;
