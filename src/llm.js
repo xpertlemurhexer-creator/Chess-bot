@@ -26,7 +26,39 @@ class LLM {
   onChange(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   _emit() { for (const fn of this.listeners) fn(this); }
 
-  get ready() { return this.status === 'ready'; }
+  get ready() { return this.status === 'ready' && !(this.provider === 'claude' && Date.now() < this.cooldownUntil); }
+
+  /** Use Claude (claude.ai page capability) instead of a local model. */
+  attachClaude(sample) {
+    this.sample = sample;
+    this.provider = 'claude';
+    this.modelId = 'Claude';
+    this.cooldownUntil = 0;
+    this.status = 'ready';
+    this.progress = 1;
+    this.progressText = 'Connected to Claude';
+    this._emit();
+  }
+
+  async _runClaude(job) {
+    // Claude's page API takes user/assistant turns only: fold the system prompt into the first user turn.
+    const sys = job.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+    const turns = job.messages.filter((m) => m.role !== 'system').map((m) => ({ role: m.role, content: m.content }));
+    if (sys && turns.length) turns[0] = { role: 'user', content: `${sys}\n\n${turns[0].content}` };
+    if (job.json) turns[turns.length - 1].content += '\n\nRespond with only the JSON object, no other text.';
+    try {
+      const res = await this.sample(turns, {
+        modelTier: job.kind === 'explain' ? 'default' : 'quick',
+        cache: false,
+        onText: job.onToken ? ({ text }) => { if (text && text !== 'Thinking...') job.onToken(text); } : undefined,
+      });
+      return (res?.text || '').trim();
+    } catch (e) {
+      if (e?.code === 'rate_limited') this.cooldownUntil = Date.now() + 60000;
+      if (e?.code === 'not_granted') { this.status = 'off'; this.provider = null; this._emit(); }
+      throw e;
+    }
+  }
 
   async supported() {
     if (!('gpu' in navigator)) return false;
@@ -34,7 +66,7 @@ class LLM {
   }
 
   async load(modelId) {
-    if (this.status === 'loading') return;
+    if (this.status === 'loading' || this.provider === 'claude') return;
     if (!(await this.supported())) {
       this.status = 'unsupported';
       this.progressText = 'This browser has no WebGPU. Try a recent Chrome or Edge on desktop — the built-in rule-based coach is used meanwhile.';
@@ -79,6 +111,7 @@ class LLM {
   /** Queue a chat completion. kind decides priority; higher priority interrupts lower. */
   complete(kind, messages, { maxTokens = 250, temperature = 0.7, json = false, onToken } = {}) {
     if (!this.ready) return Promise.reject(new Error('LLM not ready'));
+    if (this.provider === 'claude') return this._runClaude({ kind, messages, maxTokens, temperature, json, onToken });
     return new Promise((resolve, reject) => {
       const job = { kind, prio: PRIORITY[kind] || 1, messages, maxTokens, temperature, json, onToken, resolve, reject };
       this.queue.push(job);

@@ -122,7 +122,7 @@ const LINES = {
     friendly: ['Oh no, I think you missed something there…', 'Hmm, are you sure about that one?'],
     cocky: ["Thanks for the gift! 🎁", 'Did you mean to do that? Because I like it.'],
     professor: ['Ah — that leaves something loose. Look again at the last move.', 'An instructive error. Count the attackers and defenders next time.'],
-    stoic: ['Hm.', 'A mistake.'],
+    stoic: ['That was a mistake. Look again.', 'You left something loose.'],
     playful: ['Ooooh, juicy! 🍬', 'Wait, really? Yay!'],
   },
   playerGreat: {

@@ -26,7 +26,7 @@ const BOOK = {
     L('Caro-Kann', 'e4 c6 d4 d5 Nc3 dxe4 Nxe4 Bf5 Ng3 Bg6'),
     L('Slav Defence', 'd4 d5 c4 c6 Nf3 Nf6 Nc3 dxc4 a4 Bf5'),
     L('Petrov Defence', 'e4 e5 Nf3 Nf6 Nxe5 d6 Nf3 Nxe4 d4 d5'),
-    L('Caro-Kann vs others', 'e4 c6 Nf3 d5 Nc3 Bg4'),
+    L('Caro-Kann Defence', 'e4 c6 Nf3 d5 Nc3 Bg4'),
     L('Colle System', 'd4 Nf6 Nf3 e6 e3 d5 Bd3 c5 c3'),
   ],
   tactical: [

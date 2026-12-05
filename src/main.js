@@ -9,6 +9,8 @@ import { ratingFromAccuracy } from './strength.js';
 import { loadProfile, saveProfile, recordGame, setStartingRating, loadBots, saveBots, loadSettings, saveSettings } from './profile.js';
 import { llm, MODELS } from './llm.js';
 import { sound } from './sound.js';
+import { gatherFacts, ruleReply, llmChatMessages } from './chatbrain.js';
+import { connectClaude, claudeDownloads } from './claude.js';
 
 // ---------- tiny DOM helpers ----------
 const $ = (id) => document.getElementById(id);
@@ -212,6 +214,7 @@ function startGame(opts) {
   brain.newGame(botForBrain, S.style, S.botColor);
 
   $('chat').replaceChildren();
+  chatHistory.length = 0;
   renderBotCard();
   renderMoves();
   updateAccuracyChip();
@@ -450,52 +453,42 @@ function setStatus(kind) {
   else el.replaceChildren();
 }
 
+const chatHistory = [];
 $('chatForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const text = $('chatText').value.trim();
   if (!text) return;
   $('chatText').value = '';
   addMsg('me', text);
+  chatHistory.push({ who: 'me', text });
   const gid = S.gid;
-  if (llm.ready && settings.useLLMChat) {
-    setStatus('typing');
+  if (!S.thinking) setStatus('typing');
+  const env = { S, profile, engine, refAnalyze, completeRecord, bookLine: brain.bookLine, plan: brain.planNote, accuracy: playerAccuracy };
+  let facts;
+  try { facts = await gatherFacts(env); } catch (err) { console.warn(err); facts = null; }
+  if (gid !== S.gid) return;
+  let reply = null;
+  if (facts && llm.ready && settings.useLLMChat) {
     const el = addMsg('bot', '', `${S.bot.avatar} ${S.bot.name}`);
     el.classList.add('cursor');
     try {
-      const reply = await llm.complete('chat', chatPrompt(text), { maxTokens: 160, temperature: 0.8, onToken: (t) => { el.lastChild.textContent = t; } });
-      el.lastChild.textContent = reply || '…';
-    } catch { el.lastChild.textContent = cannedReply(text); }
+      reply = await llm.complete('chat', llmChatMessages(text, facts, S.bot, PERSONALITIES[S.bot.personality] || '', chatHistory.slice(0, -1)),
+        { maxTokens: 220, temperature: 0.7, onToken: (t) => { el.lastChild.textContent = t; } });
+    } catch (err) { console.warn('chat LLM failed', err); }
+    if (!reply) reply = ruleReply(text, facts, S.bot.personality);
+    el.lastChild.textContent = reply;
     el.classList.remove('cursor');
-    if (gid === S.gid && !S.thinking) setStatus('');
+    sound.chat();
   } else {
-    botSays(cannedReply(text), 300);
+    reply = facts ? ruleReply(text, facts, S.bot.personality) : 'One sec — still looking at the position.';
+    await sleep(Math.min(1500, 300 + reply.length * 8));
+    if (gid !== S.gid) return;
+    addMsg('bot', reply, `${S.bot.avatar} ${S.bot.name}`);
+    sound.chat();
   }
+  chatHistory.push({ who: 'bot', text: reply });
+  if (gid === S.gid && !S.thinking) setStatus('');
 });
-
-function chatPrompt(userText) {
-  const lastBot = [...S.records].reverse().find((r) => r.mover === S.botColor);
-  const ref = S.refCache.get(S.game.fen())?.value;
-  const evalWhite = ref?.length ? (S.game.turn() === 'w' ? ref[0].cp : -ref[0].cp) : null;
-  const sys = `You are ${S.bot.name}, a chess-playing character (${PERSONALITIES[S.bot.personality] || ''}). You are playing ${COLOR_NAME[S.botColor]} against the user in a casual online game. Stay in character, reply in 1-3 short sentences, be human and natural. Never reveal the engine's best move for the user's side unless they explicitly ask for a hint. Only mention chess facts given to you.`;
-  const ctx = [
-    `Moves so far: ${S.game.pgn({ maxWidth: 0 }).split(']').pop().trim() || '(none)'}.`,
-    evalWhite != null ? `Engine evaluation (White's view): ${fmtEval(evalWhite)}.` : '',
-    lastBot ? `Your last move was ${lastBot.san}. Your reasoning: ${lastBot.reasoning || 'n/a'}. Your plan: ${lastBot.plan || 'n/a'}.` : '',
-    S.over ? 'The game is over.' : '',
-    `User says: "${userText}"`,
-  ].filter(Boolean).join('\n');
-  return [{ role: 'system', content: sys }, { role: 'user', content: ctx }];
-}
-
-function cannedReply(text) {
-  const t = text.toLowerCase();
-  const lastBot = [...S.records].reverse().find((r) => r.mover === S.botColor);
-  if (/why|reason|idea|plan/.test(t) && lastBot) return `With ${lastBot.san}? ${lastBot.plan ? `My plan is to ${lastBot.plan}. ` : ''}${(lastBot.reasoning || '').replace(/^Plan:[^.]*\.\s*/, '')}`.trim();
-  if (/hint|help|what should/.test(t)) return 'Press the 💡 Hint button — the coach will point you in the right direction.';
-  if (/^(hi|hello|hey)/.test(t)) return chatLine('greet', S.bot.personality);
-  if (/gg|good game|well played/.test(t)) return 'GG! 🤝';
-  return ({ friendly: 'Haha, good one. Your move… or mine?', cocky: 'Talk is cheap — show me on the board.', professor: 'Interesting thought. Focus on the position, though.', stoic: 'Hm.', playful: 'Hehe 😄' })[S.bot.personality] || '🙂';
-}
 
 // ---------- move list & explanations ----------
 function renderMoves() {
@@ -638,7 +631,9 @@ function pgn() {
   for (const r of S.records) c.move(r.san);
   return c.pgn();
 }
-function download(name, text, type = 'application/json') {
+async function download(name, text, type = 'application/json') {
+  const dl = await claudeDownloads();
+  if (dl) { try { await dl.save({ filename: name, data: text }); } catch { toast('Download cancelled'); } return; }
   const a = h('a', { href: URL.createObjectURL(new Blob([text], { type })), download: name });
   document.body.append(a); a.click(); a.remove();
 }
@@ -839,13 +834,14 @@ function renderAI() {
 function renderAIStatus() {
   $('aiDot').className = 'dot ' + (llm.status === 'off' ? 'off' : llm.status);
   $('aiProg').style.width = Math.round((llm.progress || 0) * 100) + '%';
-  $('aiText').textContent = llm.status === 'off' ? 'Not loaded — using the built-in rule-based coach.' : llm.status === 'ready' ? `Ready: ${llm.modelId}` : llm.progressText;
-  $('aiLoad').disabled = llm.status === 'loading';
+  $('aiText').textContent = llm.status === 'off' ? 'Not loaded — using the built-in rule-based coach.' : llm.provider === 'claude' ? 'Connected to Claude through claude.ai — no download needed.' : llm.status === 'ready' ? `Ready: ${llm.modelId}` : llm.progressText;
+  $('aiLoad').disabled = llm.status === 'loading' || llm.provider === 'claude';
+  if (llm.provider === 'claude') { $('aiLoad').textContent = 'Connected ✓'; return; }
   $('aiLoad').textContent = llm.ready && llm.modelId !== $('aiModel').value ? 'Switch model' : llm.ready ? 'Loaded ✓' : 'Load model';
 }
 llm.onChange(() => {
   renderAIStatus();
-  if (llm.status === 'ready') toast('AI coach ready — the bot now thinks with a strategist.');
+  if (llm.status === 'ready' && !llm._announced) { llm._announced = true; toast(llm.provider === 'claude' ? 'AI coach connected — chat and explanations now use Claude.' : 'AI coach ready — the bot now thinks with a strategist.'); }
 });
 $('aiModel').onchange = () => { settings.model = $('aiModel').value; saveSettings(settings); renderAIStatus(); };
 $('aiLoad').onclick = () => llm.load($('aiModel').value);
@@ -867,7 +863,10 @@ document.querySelectorAll('#levelPick button').forEach((b) => (b.onclick = () =>
 
 window.kibitz = { S, engine, llm, settings }; // handy for debugging in the console
 
-if (settings.autoLoadModel) llm.load(settings.model);
+connectClaude().then((sample) => {
+  if (sample) llm.attachClaude(sample);
+  else if (settings.autoLoadModel) llm.load(settings.model);
+});
 renderAIStatus();
 if (profile.rating == null) {
   startGame({ bot: PRESET_BOTS.find((x) => x.adaptive), color: 'w', strength: 'adapt', speed: settings.speed });
