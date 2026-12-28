@@ -7,6 +7,8 @@ fits its plan, style and personality, and **talks it over with the engine** — 
 whole "huddle" after every move. Every move (yours and the bot's) can be explained in plain sentences.
 
 ## Play online
+**▶ https://xpertlemurhexer-creator.github.io/Chess-bot/** — works on phones too.
+
 Hosted on GitHub Pages — every push to `main` rebuilds and redeploys automatically
 (see `.github/workflows/pages.yml`).
 
