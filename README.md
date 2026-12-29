@@ -9,6 +9,11 @@ whole "huddle" after every move. Every move (yours and the bot's) can be explain
 ## Play online
 **▶ https://xpertlemurhexer-creator.github.io/Chess-bot/** — works on phones too.
 
+**Install it as an app** (own icon, opens full-screen):
+- iPhone / iPad (Safari): Share → **Add to Home Screen**
+- Android (Chrome): ⋮ menu → **Add to Home screen** / **Install app**
+- Desktop Chrome / Edge: the install icon at the right of the address bar
+
 Hosted on GitHub Pages — every push to `main` rebuilds and redeploys automatically
 (see `.github/workflows/pages.yml`).
 
